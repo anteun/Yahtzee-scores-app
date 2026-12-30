@@ -32,7 +32,7 @@ source.exclude_dirs = bin
 #source.exclude_patterns = license,images/*/*.jpg
 
 # (str) Application versioning (method 1)
-version = 1.1
+version = 1.31
 
 # (str) Application versioning (method 2)
 # version.regex = __version__ = ['"](.*)['"]
@@ -44,7 +44,7 @@ version = 1.1
 #requirements = python3==3.9.9,kivy==2.1.0,cython==0.29.28,pillow==8.4.0,pydrive==1.3.1,pyyaml==6.0.3,cachetools==5.2.0,certifi==2022.9.24,chardet==5.0.0,cppy==1.1.0,credentials==1.1,cycler==0.11.0,fonttools==4.60.2,google==3.0.0,google-api-core==2.30.3,google-api-python-client==2.198.0,google-auth==2.50.0,google-auth-httplib2==0.3.1,google-auth-oauthlib==1.3.1,gspread==5.7.1,httplib2==0.21.0,idna==3.4,kiwisolver==1.3.2,matplotlib==3.5.2,numpy==1.22.3,oauth2==1.9.0.post1,oauth2client==4.1.3,oauthlib==3.2.2,packaging==21.3,pandas==1.0.3,pyopenssl==19.0.0,pyasn1==0.4.8,pyasn1-modules==0.4.2,pyjnius==1.4.2,pyparsing==3.0.9,python-dateutil==2.9.0.post0,pytz==2019.3,requests==2.28.1,requests-oauthlib==1.3.1,rsa==4.9,setuptools==51.3.3,uritemplate==4.1.1,urllib3==1.26.13
 
 #requirements of version =>5.3
-requirements = hostpython3==3.9.9,python3==3.9.9,numpy==1.22.3,pandas,kivy==2.1.0,cython==0.29.28,certifi,requests,matplotlib==3.5.3,pydrive,gspread,oauth2client,httplib2,pyopenssl,google-auth-oauthlib,pyasn1,pyasn1-modules,rsa,google-auth-httplib2,google-api-python-client,google-auth,credentials,oauth2,google,cachetools,urllib3,chardet,idna,requests_oauthlib,oauthlib,google-api-core,uritemplate,pillow,pyyaml,cryptography
+requirements = hostpython3==3.9.9,python3==3.9.9,numpy==1.22.3,pandas,kivy==2.1.0,cython==0.29.28,certifi,requests,matplotlib==3.5.3,pydrive,gspread,oauth2client,httplib2,pyopenssl,google-auth-oauthlib,pyasn1,pyasn1-modules,rsa,google-auth-httplib2,google-api-python-client,google-auth,credentials,oauth2,google,cachetools,urllib3,chardet,idna,requests_oauthlib,oauthlib,google-api-core,uritemplate,pillow,pyyaml,cryptography,androidstorage4kivy
 
 # (str) Custom source folders for requirements
 # Sets custom source for any requirements with recipes
