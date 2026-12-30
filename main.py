@@ -12,7 +12,8 @@ from kivy.uix.screenmanager import ScreenManager, Screen
 from kivy.graphics import Color, Rectangle, InstructionGroup
 from kivy.properties import ListProperty
 from kivy.uix.image import Image
-from kivy.clock import Clock
+from kivy.clock import Clock, mainthread
+from kivy.utils import platform
 
 import pandas as pd
 import numpy as np
@@ -20,12 +21,15 @@ import os
 import datetime
 import tempfile
 import time
+import threading
 import helper_functions
 import numpy_NN
 
 temp_dir = tempfile.TemporaryDirectory()
 os.environ['MPLCONFIGDIR'] = temp_dir.name
 import matplotlib.pyplot as plt
+if platform == 'android':
+    from androidstorage4kivy import Chooser, SharedStorage
 
 Window.softinput_mode = 'below_target'
 
@@ -51,18 +55,24 @@ num_games = 0
 
 def init_app_storage(user_data_dir):
     global path, filepath, pathgraphs, player_names, database_present, num_games, players, players_added, df_import
-	
-    #for android
-    from android.permissions import request_permissions, Permission
-    from android.storage import primary_external_storage_path
-    
-    request_permissions([Permission.WRITE_EXTERNAL_STORAGE, Permission.READ_EXTERNAL_STORAGE])
-    
-    external_storage = primary_external_storage_path()
 
-    #path = os.path.join(os.getcwd(), 'yathzee')
-    #path = os.path.join(external_storage, 'yathzee')
-    path = user_data_dir
+    #turn on for android
+    if platform == 'android':
+        from android.permissions import request_permissions, Permission
+        from android.storage import primary_external_storage_path
+    
+        request_permissions([Permission.WRITE_EXTERNAL_STORAGE, Permission.READ_EXTERNAL_STORAGE])
+    
+        external_storage = primary_external_storage_path()
+    
+        #android old version
+        #path = os.path.join(external_storage, 'yathzee')
+        #android new version
+        path = user_data_dir
+    else:
+        #windows
+        path = os.path.join(os.getcwd(), 'yathzee')
+
     os.makedirs(path, exist_ok=True)
     filepath = os.path.join(path, file)
     pathgraphs = os.path.join(path, 'Graphs.png')
@@ -91,9 +101,14 @@ def init_app_storage(user_data_dir):
 class Game(FloatLayout):
     def __init__(self, **kwargs):
         super(Game, self).__init__()
+        self._nn_update_generation = 0
         self.reload_sheet(0.9)
+        self.probs_model = numpy_NN.NumPyModel("NN_model_weights.npz")
+        self.suspend_nn_probs = False
 
     def reload_sheet(self, size):
+        # Invalidate probability results computed for the previous sheet.
+        self._nn_update_generation += 1
         if size == 0.9:
             size_grid = 1
         elif size == 1:
@@ -110,14 +125,14 @@ class Game(FloatLayout):
         global all_keys
         all_keys = [''] * (len(score_columns) * len(player_names))
 
-        colors = plt.cm.rainbow(np.linspace(0, 1, len(player_names)))
-        #colors = plt.cm.Pastel1.colors
+        #colors = plt.cm.rainbow(np.linspace(0, 1, 10))
+        colors = plt.cm.Set2.colors
         self.colors_rgba = colors
 
         #create player headers
         excess = [0] * len(player_names)
         for a, b in enumerate(player_names):
-            if len(player_names) > 1 and len(player_names) < 10:
+            if len(player_names) > 1 and len(player_names) < 9:
                 lbl = BarInput(
                     text=f"{b} ({excess[a]})",
                     halign="center",
@@ -126,7 +141,7 @@ class Game(FloatLayout):
                     foreground_color=(1, 1, 1, 1),
                     disabled_foreground_color = self.colors_rgba[a],
                     background_color=(0, 0, 0, 0),
-                    multiline=False,
+                    multiline=True,
                     # disabled_color=(1, 1, 1, 1),
                     colors=[self.colors_rgba[a]],
                     splits=[1],
@@ -151,10 +166,15 @@ class Game(FloatLayout):
             for a, b in enumerate(player_names):
                 key = i + '_' + str(a)
                 all_keys[c] = str(key)
-                self.layout.textinputs[key] = MyTextInput(multiline=False)
-                self.layout.textinputs[key].bind(text=self.update_txt)
-                if len(player_names)>1 and len(player_names)<10:
-                    self.layout.textinputs[key].bind(focus=self.update_nn_probs)
+                #self.layout.textinputs[key] = MyTextInput(multiline=False)
+                #self.layout.textinputs[key].bind(text=self.update_txt)
+                #if len(player_names)>1 and len(player_names)<9:
+                #    self.layout.textinputs[key].bind(focus=self.update_nn_probs)
+                self.layout.textinputs[key] = MyTextInput(text = i, color=(1, 1, 1, 0.5), key_str=key)
+                self.layout.textinputs[key].bind(on_release=self.show_score_popup)
+                if len(player_names)>1 and len(player_names)<9:
+                    self.layout.textinputs[key].bind(text=self.update_nn_probs)
+                
                 self.layout.add_widget(self.layout.textinputs[key])
                 c += 1
 
@@ -178,8 +198,10 @@ class Game(FloatLayout):
             all_keys_total.insert(len(player_names) * 13 + i, keys_total[i])
 
     def update_nn_probs(self, instance, value):
+        if self.suspend_nn_probs:
+            return
 
-        # self.shape_nn_input()
+        # Read widget values here; the worker must not access Kivy widgets.
         nn_input = np.zeros((len(player_names), 2 * len(score_columns)))
         for a, b in enumerate(player_names):
             for ix, score_name in enumerate(score_columns):
@@ -192,18 +214,29 @@ class Game(FloatLayout):
                 elif ix == 11:
                     ix = 12
                 # shape the nn input
-                if val == '':
+                if val == score_name or val == '':
                     nn_input[a][ix] = 0
                     nn_input[a][ix + len(score_columns)] = 0
                 else:
                     nn_input[a][ix] = int(val)
                     nn_input[a][ix + len(score_columns)] = 1
 
-        # probabilities = np.zeros(len(player_names))
-        # probability_dist = [[] for _ in range(len(player_names))]
-        probs_model = numpy_NN.DynamicNumPyModel("NN_model_weights.npz")
-        probability_dist = probs_model.forward(scores=nn_input[:, :13], mask=nn_input[:, 13:])
-        for a, b in enumerate(player_names):
+        self._nn_update_generation += 1
+        generation = self._nn_update_generation
+        player_names_snapshot = tuple(player_names)
+        # Run model inference outside Kivy's UI thread.
+        threading.Thread(
+            target=self._calculate_nn_probs,
+            args=(generation, player_names_snapshot, nn_input.copy()),
+            daemon=True,
+        ).start()
+
+    def _calculate_nn_probs(self, generation, player_names_snapshot, nn_input):
+        probability_dist = self.probs_model.forward(
+            scores=nn_input[:, :13],
+            mask=nn_input[:, 13:],
+        )
+        for a, _ in enumerate(player_names_snapshot):
             total_points = 0
             total_points = np.sum(nn_input[a][:13])
             if np.sum(nn_input[a][:6]) >= 63:
@@ -214,18 +247,13 @@ class Game(FloatLayout):
                     total_points = 374
                 probability_dist[a][int(total_points)] = 1
             elif total_points is not None or int(total_points) > 0:
-                probability_dist[a] = np.concatenate([np.zeros(int(total_points)), probability_dist[a]])[
-                                      :375]  # this corrects for the scores so far
+                probability_dist[a] = np.concatenate([np.zeros(int(total_points)), probability_dist[a]])[:375]  # this corrects for the scores so far
 
         probabilities = numpy_NN.calculate_win_prob(np.array(probability_dist[:, :375]))
-        # calculate splits and color_index
-        # splits, color_index = self.calc_splits(probabilities)
-        n = len(player_names)
+        n = len(player_names_snapshot)
         splits = [[] for _ in range(n)]
         color_index = [[] for _ in range(n)]
-        # print(self.probs)
         raw_splits = probabilities * n
-        # print(raw_splits)
         pos = 0.0
         for i, width in enumerate(raw_splits):
             remaining = width
@@ -238,7 +266,17 @@ class Game(FloatLayout):
                 color_index[bin_idx].append(i)
                 remaining -= piece
 
-        for a, b in enumerate(player_names):
+        # Apply widget changes on Kivy's UI thread after the calculation finishes.
+        Clock.schedule_once(
+            lambda dt: self._apply_nn_probs(generation, player_names_snapshot, splits, color_index),0,)
+
+    def _apply_nn_probs(self, generation, player_names_snapshot, splits, color_index):
+        # Ignore results if newer scores were entered or the sheet was rebuilt.
+        if (generation != self._nn_update_generation
+                or player_names_snapshot != tuple(player_names)):
+            return
+
+        for a, _ in enumerate(player_names_snapshot):
             key = f"player {a}"
             self.layout.ids[key].splits = splits[a]
             self.layout.ids[key].colors = [self.colors_rgba[i] for i in color_index[a]]
@@ -249,7 +287,7 @@ class Game(FloatLayout):
             if widget.__self__ == instance:
                 return id
 
-    def update_txt(self, y, z):
+    def update_txt(self, y):
         n_p = len(player_names)
         total_up = [0] * n_p
         total_ideal = [0] * n_p
@@ -266,7 +304,8 @@ class Game(FloatLayout):
                 c += 1
 
         for b, d in enumerate(all_keys[0:n_p * 6]):
-            if len(self.layout.textinputs[d].text) > 0:
+            #if len(self.layout.textinputs[d].text) > 0:
+            if self.layout.textinputs[d].text != d.split("_", 1)[0]:
                 try:
                     num[b] = float(self.layout.textinputs[d].text)
                     ref3[b] = ref[b]
@@ -284,15 +323,158 @@ class Game(FloatLayout):
             except:
                 self.layout.ids['player ' + str(a)].text = b + ' (NaN)'
 
+    def show_score_popup(self, textinput):
+        self.box = FloatLayout()
+        self.win_pop = Popup(title="Fill score", content=self.box, auto_dismiss=True)
+        self.grid = GridLayout(size_hint=(1, 0.85), pos_hint={'x': 0, 'y': 0})
+        self.grid.bind(size=lambda grid, size: setattr(grid, "spacing", (size[0] * 0.01, size[1] * 0.01)))
+        self.butclose = ModernButton(text='Remove')
+
+        score_name = textinput.key_str.split("_", 1)[0]
+        input_val = textinput.text
+
+        def remove_score(instance, value):
+            score_input = self.layout.textinputs[textinput.key_str]
+            score_input.text = score_name
+            score_input.color = (1, 1, 1, 0.5)
+            self.update_txt(instance)
+            self.win_pop.dismiss()
+
+        if score_name == score_columns[0]: #ones
+            self.grid.cols=3
+            self.win_pop.size_hint = (0.5, 0.25)
+            score_vals = [0,1,2,3,4,5]
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.3, 0.25)
+            self.butclose.pos_hint = {'x': 0.65, 'y': 1}
+        elif score_name == score_columns[1]: #twos
+            self.grid.cols=3
+            self.win_pop.size_hint = (0.5, 0.25)
+            score_vals = [0,2,4,6,8,10]
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.3, 0.25)
+            self.butclose.pos_hint = {'x': 0.65, 'y': 1}
+        elif score_name == score_columns[2]: #threes
+            self.grid.cols=3
+            self.win_pop.size_hint = (0.5, 0.25)
+            score_vals = [0,3,6,9,12,15]
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.3, 0.25)
+            self.butclose.pos_hint = {'x': 0.65, 'y': 1}
+        elif score_name == score_columns[3]: #fours
+            self.grid.cols=3
+            self.win_pop.size_hint = (0.5, 0.25)
+            score_vals = [0,4,8,12,16,20]
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.3, 0.25)
+            self.butclose.pos_hint = {'x': 0.65, 'y': 1}
+        elif score_name == score_columns[4]: #fives
+            self.grid.cols=3
+            self.win_pop.size_hint = (0.5, 0.25)
+            score_vals = [0,5,10,15,20,25]
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.3, 0.25)
+            self.butclose.pos_hint = {'x': 0.65, 'y': 1}
+        elif score_name == score_columns[5]: #sixes
+            self.grid.cols=3
+            self.win_pop.size_hint = (0.5, 0.25)
+            score_vals = [0,6,12,18,24,30]
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.3, 0.25)
+            self.butclose.pos_hint = {'x': 0.65, 'y': 1}
+        elif score_name == score_columns[8]: #full house
+            self.grid.cols=2
+            self.win_pop.size_hint = (0.5, 0.25)
+            score_vals = [0,25]
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.3, 0.25)
+            self.butclose.pos_hint = {'x': 0.65, 'y': 1}
+        elif score_name == score_columns[9]: #small straight
+            self.grid.cols=2
+            self.win_pop.size_hint = (0.5, 0.25)
+            score_vals = [0,30]
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.3, 0.25)
+            self.butclose.pos_hint = {'x': 0.65, 'y': 1}
+        elif score_name == score_columns[10]: #large straight
+            self.grid.cols=2
+            self.win_pop.size_hint = (0.5, 0.25)
+            score_vals = [0,40]
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.3, 0.25)
+            self.butclose.pos_hint = {'x': 0.65, 'y': 1}
+        elif score_name == score_columns[11]: #yathzee
+            self.grid.cols=2
+            self.win_pop.size_hint = (0.5, 0.25)
+            score_vals = [0,50]
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.3, 0.25)
+            self.butclose.pos_hint = {'x': 0.65, 'y': 1}
+        else:
+            self.grid.cols=6
+            self.win_pop.size_hint = (0.8, 0.65)
+            score_vals = np.linspace(0, 30, 31)
+            if score_name == input_val:
+                self.butclose.text = 'Cancel'
+            self.butclose.size_hint = (0.25, 0.1333)
+            self.butclose.pos_hint = {'x': 0.75, 'y': 0}
+
+        self.butclose.bind(on_release=lambda instance, value=score_name: remove_score(instance, value))
+        #self.butclose.bind(on_release=lambda instance, value=(1,1,1,0.5): setattr(self.layout.textinputs[textinput.key_str], 'color', value))
+
+        def select_score(instance, value):
+            score_input = self.layout.textinputs[textinput.key_str]
+            score_input.text = value
+            score_input.color = (1, 1, 1, 1)
+            self.update_txt(instance)
+            self.win_pop.dismiss()
+
+        for i in score_vals:
+            button = ModernButton(text=str(int(i)))
+            button.bind(on_release=lambda instance, value=str(int(i)): select_score(instance, value))
+            self.grid.add_widget(button)
+
+        self.box.add_widget(self.grid)
+        self.box.add_widget(self.butclose)
+        self.butclose.bind(on_press=self.win_pop.dismiss)
+        self.win_pop.open()
+
     def clearall(self, z):
-        new = 1 + 1
         print('clearall')
+        self.suspend_nn_probs = True
+
         for a in all_keys_total:
-            self.layout.textinputs[a].text = ''
+            txt = a.split("_", 1)[0]
+            if txt == 'total':
+                self.layout.textinputs[a].text = ''
+            else:
+                self.layout.textinputs[a].text = txt
+                self.layout.textinputs[a].color = (1,1,1,0.5)
+
+        self.suspend_nn_probs = False
+        self.update_nn_probs([], [])
+        self.update_txt([])
+
 
     def total_function(self, layout):
+        self.suspend_nn_probs = True
+
+        global all_keys
         for a in all_keys:
             if len(self.layout.textinputs[a].text) == 0:
+                self.layout.textinputs[a].text = '0'
+            txt = a.split("_", 1)[0]
+            if self.layout.textinputs[a].text == txt and txt != 'total':
                 self.layout.textinputs[a].text = '0'
 
         total = [0] * len(player_names)
@@ -328,6 +510,8 @@ class Game(FloatLayout):
                 stop_save = False
                 self.layout.textinputs[keys_total[a]].text = str(int(total[a]))
 
+        self.suspend_nn_probs = False
+
         if stop_save:
             return
 
@@ -351,10 +535,10 @@ class Game(FloatLayout):
         self.box.add_widget(self.lbl)
         self.box.add_widget(self.butclose)
 
-        self.win_pop = Popup(title="Results", content=self.box, size_hint=(0.5, 0.25), auto_dismiss=False)
+        self.win_pop = Popup(title="Results", content=self.box, size_hint=(0.5, 0.25), auto_dismiss=True)
 
-        self.butclose.bind(on_press=self.win_pop.dismiss)
         self.butclose.bind(on_press=self.show_it)
+        self.butclose.bind(on_press=self.win_pop.dismiss)
 
         self.win_pop.open()
 
@@ -365,7 +549,7 @@ class Game(FloatLayout):
         self.box.add_widget(self.butyes)
         self.box.add_widget(self.butno)
 
-        self.main_pop = Popup(title="Save game?", content=self.box, size_hint=(0.5, 0.25), auto_dismiss=False)
+        self.main_pop = Popup(title="Save game?", content=self.box, size_hint=(0.5, 0.25), auto_dismiss=True)
 
         self.butyes.bind(on_press=self.main_pop.dismiss)
         self.butyes.bind(on_press=self.save_function)
@@ -463,7 +647,7 @@ class Game(FloatLayout):
                                    font_name="DejaVuSans.ttf")
             self.box.add_widget(self.lbl)
             self.box.add_widget(self.butclose)
-            self.err_pop = Popup(title="Player not found", content=self.box, size_hint=(0.5, 0.25), auto_dismiss=False)
+            self.err_pop = Popup(title="Player not found", content=self.box, size_hint=(0.5, 0.25), auto_dismiss=True)
             self.butclose.bind(on_press=self.err_pop.dismiss)
             self.err_pop.open()
 
@@ -489,7 +673,7 @@ class Game(FloatLayout):
     def add_player(self):
         global players_added
         global player_names
-        if len(player_names)<10:
+        if len(player_names)<8:
             players_added += 1
             player_names.insert(players_added - 1, 'Player' + str(players_added))
             self.reload_sheet(1)
@@ -856,7 +1040,7 @@ class Statistics2(BoxLayout):
         box.pos_hint = {'x': 0, 'y': 0}
         self.add_widget(box)
         label = Label(halign='center', valign='middle', markup=True, font_name='DejaVuSans.ttf',
-            text= "[color=00ff00]▲[/color] Increase in average over last 10 games  \n[color=ff0000]▼[/color] Decrease in average over last 10 games")
+            text= f"[color=00ff00]▲[/color] Increase in average over last 10 games  \n[color=ff0000]▼[/color] Decrease in average over last 10 games")
         box.add_widget(label)
 
     def add_means(self, df_import, key, player):
@@ -1050,7 +1234,9 @@ class StartScreen(Screen):
 class GameScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        probs_model = numpy_NN.DynamicNumPyModel("NN_model_weights.npz")
+        self.probs_model = numpy_NN.NumPyModel("NN_model_weights.npz")
+        self.suspend_nn_probs = False
+        self._nn_update_generation = 0
 
     def remove_player(self):
         Game.remove_player(self)
@@ -1087,11 +1273,20 @@ class GameScreen(Screen):
     def total_function(self, layout):
         Game.total_function(self, layout)
 
-    def update_txt(self, y, z):
-        Game.update_txt(self, y, z)
+    def update_txt(self, y): #previously self, y, z
+        Game.update_txt(self, y)
+
+    def show_score_popup(self, key_str):
+        Game.show_score_popup(self, key_str)
 
     def get_id(self):
         Game.get_id(self)
+
+    def _calculate_nn_probs(self, generation, player_names_snapshot, nn_input):
+        Game._calculate_nn_probs(self, generation, player_names_snapshot, nn_input)
+
+    def _apply_nn_probs(self, generation, player_names_snapshot, splits, color_index):
+        Game._apply_nn_probs(self, generation, player_names_snapshot, splits, color_index)
 
     pass
 
@@ -1139,7 +1334,7 @@ class SettingsScreen(Screen, Label):
         self.box.add_widget(self.butyes)
         self.box.add_widget(self.butno)
 
-        self.main_pop = Popup(title="Delete game?", content=self.box, size_hint=(0.5, 0.25), auto_dismiss=False)
+        self.main_pop = Popup(title="Delete game?", content=self.box, size_hint=(0.5, 0.25), auto_dismiss=True)
 
         self.butyes.bind(on_press=self.main_pop.dismiss)
         self.butyes.bind(on_press=self.remove)
@@ -1147,14 +1342,24 @@ class SettingsScreen(Screen, Label):
 
         self.main_pop.open()
 
-    def add_lbl(self):
-        self.ids.lbl = Label()
+    @mainthread
+    def add_lbl(self, pos, text):
+        label = Label(
+            size_hint=(0.8, None),
+            pos_hint={'center_x': pos.get('x', 0.5), 'y': pos.get('y', 0.25)},
+            text_size=(Window.width * 0.8, None),
+            halign='center',
+            valign='middle',
+        )
+        label.bind(texture_size=lambda instance, size: setattr(instance, 'height', size[1]))
+        self.ids.lbl = label
         global gamenum
-        self.ids.lbl.text = "Removed " + gamenum[0]
-        self.ids.lbl.size_hint = (0.5, 0.25)
-        self.ids.lbl.pos_hint = {'x': 0.5, 'y': 0.65}
+        label.text = self.format_label_text(text)
         self.add_widget(self.ids.lbl)
         Clock.schedule_once(self.lbl_end, 4)
+
+    def format_label_text(self, text):
+        return str(text).replace('\\', '\\\n').replace('/', '/\n')
 
     def lbl_end(self, root):
         self.ids.lbl.text = ""
@@ -1168,12 +1373,49 @@ class SettingsScreen(Screen, Label):
         df_import.drop(gamenum, inplace=True)
         df_import.to_json(filepath)
         print('Removed: ' + gamenum[0])
-        self.add_lbl()
-    pass
+        self.add_lbl(pos= {'x': 0.5, 'y': 0.65}, text="Removed " + gamenum[0])
+    
+    def import_data(self):
+        if platform == 'android':
+            self.chooser = Chooser(self.handle_chosen_files)
+            self.chooser.choose_content('*/*')
+        pass
 
-class MyTextInput(TextInput):
-    input_filter = "int"
-    input_type = "number"
+    def handle_chosen_files(self, uri_list):
+        if not uri_list:
+            self.add_lbl(pos= {'x': 0.5, 'y': 0.25}, text=f'No file selected')
+            return
+        shared_storage = SharedStorage()
+        private_copy_path =  shared_storage.copy_to_shared(uri_list[0])
+
+        if private_copy_path and os.path.exists(private_copy_path):
+            try: 
+                df = pd.read_csv(private_copy_path)
+                self.add_lbl(pos= {'x': 0.5, 'y': 0.25}, text=f'Copied: {private_copy_path}')
+            except Exception as e:
+                self.add_lbl(pos= {'x': 0.5, 'y': 0.25}, text=f'Error: {e}')
+        pass             
+
+    def export_data(self):
+        if platform == 'android':
+            shared_storage = SharedStorage()
+            shared_uri = shared_storage.copy_to_shared(filepath)
+            if shared_uri:
+                self.add_lbl(pos= {'x': 0.5, 'y': 0.45}, text=f"Exported to {filepath}")
+            else:
+                self.add_lbl(pos= {'x': 0.5, 'y': 0.45}, text=f"Exported failed")
+               
+        pass
+
+#class MyTextInput(TextInput):
+#    input_filter = "int"
+#    input_type = "number"
+#    pass
+
+class MyTextInput(Button):
+    #input_filter = "int"
+    #input_type = "number"
+    key_str = StringProperty()
     pass
 
 class MyLutton(Button):
@@ -1263,6 +1505,5 @@ class Yathzee(App):
         sm.add_widget(StatsScreen2(name='stats2'))
         sm.add_widget(SettingsScreen(name='settings'))
         return sm
-
 
 Yathzee().run()

@@ -172,9 +172,26 @@
         font_name: "DejaVuSans.ttf"
         on_release:
             root.confirm_pop()
+    ModernButton:
+        size_hint: 0.5,0.25
+        pos_hint: {'x': 0, 'y': 0.4}
+        text: "Export database"
+        font_name: "DejaVuSans.ttf"
+        on_release:
+            root.export_data()
+    ModernButton:
+        size_hint: 0.5,0.25
+        pos_hint: {'x': 0, 'y': 0.15}
+        text: "Import database"
+        font_name: "DejaVuSans.ttf"
+        on_release:
+            root.import_data()
     Label:
-        size_hint: 1,0.1
-        text: root.saveloc
+        size_hint: 1,None
+        height: self.texture_size[1]
+        text: root.format_label_text(root.saveloc)
+        text_size: self.width, None
+        halign: 'center'
 
 <MyLutton>:
     id: root.label_id
